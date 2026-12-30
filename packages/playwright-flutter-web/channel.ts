@@ -82,7 +82,7 @@ async function dispatch(page: Page, request: Command, end?: number) {
         }
       ).__flutterPlaywrightBridge;
       if (!bridge)
-        throw new Error('Flutter Web Bridge unavailable. Check the QA entrypoint and FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED.');
+        throw new Error('Flutter Web bridge unavailable. Check the QA entrypoint and FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED.');
       return bridge.handleCommand(input);
     }, wire),
   );
