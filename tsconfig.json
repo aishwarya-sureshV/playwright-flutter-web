@@ -1,0 +1,12 @@
+{
+  "include": ["playwright.config.ts", "test/**/*.ts", "packages/**/*.ts"],
+  "exclude": ["**/node_modules", "packages/playwright-flutter-web/build"],
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ES2023",
+    "types": ["node"],
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  }
+}

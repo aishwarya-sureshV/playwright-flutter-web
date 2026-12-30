@@ -1,0 +1,15 @@
+name: flutter_playwright_bridge
+description: Staging-only Flutter Web widget locators, hit testing and events for Playwright. Works without enabling the semantics DOM.
+version: 0.1.0-alpha.6
+environment:
+  # Flutter 3.38.0 bundles Dart 3.10.0-290.4.beta.
+  sdk: ^3.10.0-0
+  flutter: '>=3.38.0'
+platforms:
+  web:
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

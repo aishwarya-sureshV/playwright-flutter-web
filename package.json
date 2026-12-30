@@ -1,0 +1,24 @@
+{
+  "name": "playwright-flutter-web-workspace",
+  "private": true,
+  "workspaces": [
+    "packages/protocol",
+    "packages/playwright-flutter-web"
+  ],
+  "scripts": {
+    "build:npm": "npm run build -w playwright-flutter-web",
+    "test:npm-pack": "node test/npm-pack.mjs",
+    "schema": "node test/schema.ts > packages/protocol/v1.schema.json",
+    "test": "tsc --noEmit && dart analyze packages/flutter_playwright_bridge && node test/contract.ts && (cd packages/flutter_playwright_bridge && flutter test --no-pub --reporter expanded)",
+    "build:demo": "bash examples/demo_app/build.sh",
+    "test:web": "playwright test --browser=chromium",
+    "release:pack": "python3 scripts/pack.py"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  },
+  "type": "module",
+  "license": "MIT"
+}

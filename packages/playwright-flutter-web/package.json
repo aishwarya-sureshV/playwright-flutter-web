@@ -1,0 +1,47 @@
+{
+  "name": "playwright-flutter-web",
+  "version": "0.1.0-alpha.6",
+  "description": "Playwright locators and verified interactions for Flutter Web staging builds",
+  "license": "MIT",
+  "type": "module",
+  "main": "./build/cjs/playwright-flutter-web/channel.js",
+  "types": "./build/cjs/playwright-flutter-web/channel.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./build/esm/playwright-flutter-web/channel.d.ts",
+        "default": "./build/esm/playwright-flutter-web/channel.js"
+      },
+      "require": {
+        "types": "./build/cjs/playwright-flutter-web/channel.d.ts",
+        "default": "./build/cjs/playwright-flutter-web/channel.js"
+      }
+    },
+    "./protocol": {
+      "import": {
+        "types": "./build/esm/protocol/v1.d.ts",
+        "default": "./build/esm/protocol/v1.js"
+      },
+      "require": {
+        "types": "./build/cjs/protocol/v1.d.ts",
+        "default": "./build/cjs/protocol/v1.js"
+      }
+    },
+    "./v1.schema.json": "./build/v1.schema.json"
+  },
+  "files": ["build"],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build-package.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": ">=20"
+  }
+}

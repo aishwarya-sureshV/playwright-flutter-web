@@ -1,0 +1,12 @@
+name: booking
+publish_to: none
+environment:
+  sdk: ^3.10.0-0
+  flutter: '>=3.38.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_playwright_bridge:
+    path: ../../packages/flutter_playwright_bridge
+flutter:
+  uses-material-design: true

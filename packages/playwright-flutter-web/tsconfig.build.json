@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["channel.ts", "../protocol/v1.ts"],
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "build/esm",
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true
+  }
+}
