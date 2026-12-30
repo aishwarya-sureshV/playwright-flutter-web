@@ -88,7 +88,7 @@ function request<M extends (typeof methods)[number], P extends z.ZodType>(method
   return z.strictObject({ v, id, method: z.literal(method), params });
 }
 export const command = z.discriminatedUnion('method', [
-  request('handshake', empty),
+  request('handshake', z.strictObject({ diagnostics: z.boolean().optional() })),
   request('findElements', z.strictObject({ locator, editor: z.literal(true).optional() })),
   request('findMany', z.strictObject({ locators: z.array(locator).min(1).max(64) })),
   request('setMode', z.strictObject({ mode })),
@@ -164,6 +164,15 @@ function push<E extends string, D extends z.ZodType>(event: E, data: D) {
 }
 export const event = z.discriminatedUnion('event', [
   push('appReady', empty),
+  push(
+    'pointerObserved',
+    z.strictObject({ phase: z.enum(['down', 'up', 'cancel']), x: z.number(), y: z.number() }),
+  ),
+  push('focusChanged', z.strictObject({ owner: z.int().nonnegative() })),
+  push(
+    'frameActivity',
+    z.strictObject({ frames: z.int().positive(), animationFrames: z.int().nonnegative() }),
+  ),
   push('idleStateChanged', z.strictObject({ idle: z.boolean() })),
   push(
     'routeChanged',

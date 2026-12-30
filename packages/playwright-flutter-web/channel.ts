@@ -1,4 +1,5 @@
-import type { Page } from '@playwright/test';
+import { createHmac, randomBytes } from 'node:crypto';
+import type { Page, TestInfo } from '@playwright/test';
 import { EventEmitter } from 'node:events';
 import {
   command,
@@ -8,6 +9,7 @@ import {
   type Locator,
   type Command,
   type Response,
+  type Event,
 } from '../protocol/v1.ts';
 
 export type { Locator, Command, Response, Event } from '../protocol/v1.ts';
@@ -15,7 +17,7 @@ export type Selector = Locator[number];
 export type FlutterIcon = Extract<Selector, { icon: unknown }>['icon'];
 export type ClickOptions = { delay?: number };
 export type FlutterMode = 'normal' | 'fast';
-export type AttachOptions = { timeoutMs?: number; mode?: FlutterMode };
+export type AttachOptions = { timeoutMs?: number; mode?: FlutterMode; diagnostics?: 'on-failure' };
 type Result<M extends Command['method']> = Extract<Response, { method: M }>['result'];
 export type FlutterElement = Result<'findElements'>[number];
 
@@ -68,7 +70,7 @@ export async function send(page: Page, request: Command) {
   return dispatch(page, request);
 }
 
-async function dispatch(page: Page, request: Command, end?: number) {
+async function dispatch(page: Page, request: Command, end?: number, history?: History) {
   const parsed = command.parse(request);
   const wire = JSON.stringify(parsed);
   // Raw commands allow the SDK's own timeout reply to arrive over the wire.
@@ -82,11 +84,25 @@ async function dispatch(page: Page, request: Command, end?: number) {
         }
       ).__flutterPlaywrightBridge;
       if (!bridge)
-        throw new Error('Flutter Web bridge unavailable. Check the QA entrypoint and FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED.');
+        throw new Error(
+          'Flutter Web bridge unavailable. Check the QA entrypoint and FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED.',
+        );
       return bridge.handleCommand(input);
     }, wire),
   );
-  return decodeReply(parsed, reply);
+  const result = decodeReply(parsed, reply);
+  if (history) {
+    if ('error' in result) history.add('commandFailed', { method: parsed.method, code: result.error.code });
+    else if (parsed.method === 'findElements' && result.method === 'findElements')
+      history.match(parsed.params.locator, result.result);
+    else if (parsed.method === 'findMany' && result.method === 'findMany')
+      result.result.forEach((rows, i) => history.match(parsed.params.locators[i], rows));
+    else if (result.method === 'getSnapshot') history.match(null, result.result);
+    else if (result.method === 'handshake' || result.method === 'setMode')
+      history.add(result.method, { mode: result.result.mode });
+    else history.add(result.method);
+  }
+  return result;
 }
 
 function oneVisible(result: FlutterElement[], locator: Locator) {
@@ -139,7 +155,83 @@ type Read = {
   resolve: (rows: FlutterElement[]) => void;
   reject: (e: unknown) => void;
 };
+type TraceRow = { ms: number; event: string; [key: string]: unknown };
+class History {
+  private readonly start = performance.now();
+  private readonly key = randomBytes(32);
+  private readonly rows: TraceRow[] = [];
+  private dropped = 0;
+  private lastPoll?: string;
+  private tag(value: unknown) {
+    return createHmac('sha256', this.key).update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  }
+  add(event: string, fields: Record<string, unknown> = {}) {
+    const ms = Math.round((performance.now() - this.start) * 10) / 10;
+    const poll = event === 'widgets' ? JSON.stringify(fields) : undefined;
+    if (poll && poll === this.lastPoll) {
+      const last = this.rows[this.rows.length - 1];
+      last.samples = Number(last.samples ?? 1) + 1;
+      last.lastMs = ms;
+      return;
+    }
+    this.lastPoll = poll;
+    if (this.rows.length === 256) {
+      // Cursor blinking can interleave idle/frame events with every poll.
+      // Keep the newest half intact and evict older background noise first.
+      const noise = this.rows.findIndex(
+        (row, i) =>
+          i < 128 &&
+          (row.event === 'frameActivity' ||
+            row.event === 'idleStateChanged' ||
+            row.event === 'treeInvalidated' ||
+            (row.event === 'widgets' && row.count === 0)),
+      );
+      this.rows.splice(Math.max(0, noise), 1);
+      this.dropped++;
+    }
+    this.rows.push({ ms, event, ...fields });
+  }
+  runtime(update: Event) {
+    // Never copy free-form exception messages, stacks or route names.
+    switch (update.event) {
+      case 'errorRaised':
+        return this.add(update.event, { kind: update.data.kind });
+      case 'routeChanged':
+        return this.add(update.event, { action: update.data.action, dialog: update.data.dialog });
+      case 'appReady':
+      case 'idleStateChanged':
+      case 'treeInvalidated':
+      case 'pointerObserved':
+      case 'focusChanged':
+      case 'frameActivity':
+        this.add(update.event, update.data);
+    }
+  }
+  match(locator: Locator | null, rows: FlutterElement[]) {
+    const first = rows.find((n) => n.visible) ?? rows[0];
+    const editor = first?.editor;
+    this.add('widgets', {
+      query: locator ? this.tag(locator) : 'snapshot',
+      by: locator ? Object.keys(locator[locator.length - 1])[0] : 'snapshot',
+      count: rows.length,
+      // A per-page digest can reveal A -> B -> A without exporting the row data.
+      order: this.tag(rows.slice(0, 32).map((n) => [n.key, n.text, n.label, n.visible])),
+      ...(first && {
+        widget: this.tag(first.handle),
+        visible: first.visible,
+        hit: first.hitPoint,
+        focused: first.focused,
+        ...(editor && { editor: this.tag(editor.handle), controllerMatches: editor.matches }),
+      }),
+    });
+  }
+  snapshot() {
+    return { version: 1, dropped: this.dropped, events: structuredClone(this.rows) };
+  }
+}
+
 type Connection = {
+  history?: History;
   events: EventEmitter;
   mode: FlutterMode;
   batch: boolean;
@@ -168,13 +260,16 @@ function listen(page: Page) {
           state.errors++;
           state.lastError = update.data.data.kind;
         }
-        events.emit('change');
+        state.history?.runtime(update.data);
+        if (!['pointerObserved', 'focusChanged', 'frameActivity'].includes(update.data.event))
+          events.emit('change');
         events.emit(update.data.event, update.data.data);
       })
       .then(() => {
         // The binding survives navigation. The Flutter runtime belongs to the document.
         // Hash changes do not load a new document and must preserve the current mode.
         page.on('domcontentloaded', () => {
+          state.history?.add('document');
           state.mode = 'normal';
           state.batch = false;
         });
@@ -186,6 +281,17 @@ function listen(page: Page) {
   return host;
 }
 
+// Register once with test.afterEach(attachDiagnostics). This also covers assertions outside the bridge.
+export async function attachDiagnostics({ page }: { page: Page }, info: TestInfo) {
+  const history = (await hosts.get(page)?.catch(() => undefined))?.history;
+  if (history && (info.status === 'failed' || info.status === 'timedOut' || info.status === 'interrupted')) {
+    await info.attach('flutter-diagnostics', {
+      body: Buffer.from(JSON.stringify(history.snapshot())),
+      contentType: 'application/json',
+    });
+  }
+}
+
 /** Attach before navigation to receive startup events, or call ready() on a running app. */
 export async function attach(page: Page, options: number | AttachOptions = {}) {
   const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? 5000);
@@ -194,7 +300,38 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     throw TypeError('Expected normal or fast mode');
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)
     throw RangeError('Expected a positive timeout in milliseconds');
+  const diagnostics = typeof options === 'number' ? undefined : options.diagnostics;
+  if (diagnostics !== undefined && diagnostics !== 'on-failure')
+    throw TypeError('Expected on-failure diagnostics');
   const connection = await listen(page);
+  if (diagnostics) connection.history ??= new History();
+  const history = connection.history;
+  async function action<T>(name: string, run: () => Promise<T>) {
+    history?.add('start', { action: name });
+    try {
+      const result = await run();
+      history?.add('end', { action: name });
+      return result;
+    } catch (error) {
+      const reason =
+        error instanceof Error
+          ? [
+              'Flutter controller did not confirm',
+              'Flutter field lost focus',
+              'Flutter field was replaced',
+              'Flutter editor was replaced',
+              'Ambiguous locator',
+              'Timeout',
+              'Click sent once',
+              'Flutter Web Bridge timeout',
+              'Date is disabled',
+              'Flutter editor changed',
+            ].find((prefix) => error.message.startsWith(prefix))
+          : undefined;
+      history?.add('failed', { action: name, reason: reason ?? 'other' });
+      throw error;
+    }
+  }
   const { events, errors: errorsAtAttach } = connection;
   let serial = 0;
   const deadline = () => performance.now() + timeoutMs;
@@ -203,7 +340,12 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     params: Extract<Command, { method: M }>['params'],
     end = deadline(),
   ): Promise<Result<M>> {
-    const reply = await dispatch(page, { v: 1, id: String(++serial), method, params } as Command, end);
+    const reply = await dispatch(
+      page,
+      { v: 1, id: String(++serial), method, params } as Command,
+      end,
+      history,
+    );
     if ('error' in reply) throw Error(reply.error.code + ' ' + reply.error.message);
     return reply.result as Result<M>;
   }
@@ -216,13 +358,13 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     const end = deadline();
     await page.waitForFunction(
       () =>
-        typeof (window as Window & { __flutterPlaywrightBridge?: { handleCommand?: unknown } }).__flutterPlaywrightBridge
-          ?.handleCommand === 'function',
+        typeof (window as Window & { __flutterPlaywrightBridge?: { handleCommand?: unknown } })
+          .__flutterPlaywrightBridge?.handleCommand === 'function',
       null,
       { timeout: timeoutMs },
     );
     while (performance.now() < end) {
-      const state = await call('handshake', {}, end);
+      const state = await call('handshake', history ? { diagnostics: true } : {}, end);
       if (state.ready) {
         connection.batch = state.commands.includes('findMany');
         connection.mode = state.mode ?? 'normal';
@@ -375,6 +517,7 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     const point = target.hitPoint!;
     // Do not start a press that cannot fit in the remaining action budget.
     if (remaining(end) <= delay) throw new BridgeTimeout();
+    history?.add('dispatchClick', { x: point.x, y: point.y });
     await page.mouse.click(point.x, point.y, { delay });
     if (!receipt) return;
     try {
@@ -403,6 +546,7 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     if (target.focused === undefined)
       throw Error('Target a single editable field by key, hint or textbox role');
     remaining(end);
+    history?.add('dispatchClick', { x: target.hitPoint!.x, y: target.hitPoint!.y });
     await page.mouse.click(target.hitPoint!.x, target.hitPoint!.y);
     // Flutter attaches the native text editing element asynchronously. Require
     // the same target to own focus in both trees before sending any characters.
@@ -506,6 +650,7 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
                   );
                 await call('resumeEditor', { locator, session }, end);
                 onRecovery();
+                history?.add('editorRecovered');
                 events.emit('editorRecovered');
               } else if (current.editor.session !== session) throw Error('Flutter editor was replaced');
               target = current;
@@ -652,23 +797,25 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
         ...queries(path),
         containingText: (text) => containing({ containingText: text }),
         containingIcon: (icon) => containing({ containingIcon: icon }),
-        click: (options) => click(path, undefined, options),
-        clickAndWaitFor: (result, options) => click(path, result, options),
-        selectDate: (iso) => selectDate(path, iso),
-        type: (v) => edit(path, v, false),
+        click: (options) => action('click', () => click(path, undefined, options)),
+        clickAndWaitFor: (result, options) => action('clickAndWaitFor', () => click(path, result, options)),
+        selectDate: (iso) => action('selectDate', () => selectDate(path, iso)),
+        type: (v) => action('type', () => edit(path, v, false)),
         async typeWithRecovery(v) {
           let recovered = false;
-          await edit(path, v, false, false, () => {
-            recovered = true;
-          });
+          await action('typeWithRecovery', () =>
+            edit(path, v, false, false, () => {
+              recovered = true;
+            }),
+          );
           return { recovered };
         },
-        fill: (v) => edit(path, v, true),
-        fillAndVerify: (v) => edit(path, v, true, true),
-        visible: () => resolve(path, false),
-        hidden: () => resolve(path, 'hidden'),
+        fill: (v) => action('fill', () => edit(path, v, true)),
+        fillAndVerify: (v) => action('fillAndVerify', () => edit(path, v, true, true)),
+        visible: () => action('visible', () => resolve(path, false)),
+        hidden: () => action('hidden', () => resolve(path, 'hidden')),
         all: () => find(path),
-        scrollIntoView: () => scrollIntoView(path),
+        scrollIntoView: () => action('scrollIntoView', () => scrollIntoView(path)),
       };
     }
     return {
@@ -685,6 +832,7 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
   return {
     ...queries([]),
     events,
+    diagnostics: () => history?.snapshot(),
     get mode() {
       return connection.mode;
     },
@@ -698,74 +846,77 @@ export async function attach(page: Page, options: number | AttachOptions = {}) {
     },
     ready,
     click: (locator: Locator, result?: string | Locator, options?: ClickOptions) =>
-      click(locator, result, options),
+      action('click', () => click(locator, result, options)),
     find: (locator: Locator) => find(locator),
     findMany: (locators: Locator[]) => findMany(locators),
-    scrollIntoView,
+    scrollIntoView: (locator: Locator) => action('scrollIntoView', () => scrollIntoView(locator)),
     waitForIdle: () => call('waitForIdle', { timeoutMs }),
     snapshot: () => call('getSnapshot', {}),
     screenshot: () => page.screenshot({ type: 'png' }),
-    async drag(from: Locator, to: Locator) {
-      const end = deadline();
-      const measure = async (locator: Locator) => oneVisible(await find(locator, end), locator);
-      for (;;) {
-        const [start, finish] = await Promise.all([resolve(from, true, end), resolve(to, true, end)]);
-        remaining(end);
-        await page.mouse.move(start.hitPoint!.x, start.hitPoint!.y);
-        // The source can move while the destination loads, or on hover.
-        await nextFrame(end);
-        const [a, b] = await Promise.all([measure(from), measure(to)]);
-        if (!sameHit(start, a) || !sameHit(finish, b)) continue;
-        remaining(end);
-        await page.mouse.down();
-        try {
-          await page.mouse.move(finish.hitPoint!.x, finish.hitPoint!.y, { steps: 12 });
-        } finally {
-          await page.mouse.up();
-        }
-        return;
-      }
-    },
-    async scrollUntilVisible(anchor: Locator, target: Locator, deltaY: number, maxSteps = 8) {
-      if (!Number.isFinite(deltaY) || !deltaY || !Number.isSafeInteger(maxSteps) || maxSteps < 1)
-        throw Error('Expected a nonzero wheel delta and positive step limit');
-      const end = deadline();
-      if (connection.mode === 'fast') {
-        const { steps } = await call(
-          'jumpUntilVisible',
-          {
-            anchor,
-            target,
-            direction: deltaY < 0 ? -1 : 1,
-            maxSteps,
-            timeoutMs: remaining(end),
-          },
-          end,
-        );
-        if (steps > maxSteps) throw Error('Invalid scroll step count');
-        return steps;
-      }
-      for (let step = 0; step <= maxSteps; step++) {
-        const node = oneVisible(await find(target, end), target);
-        if (node?.hitPoint) return step;
-        if (step === maxSteps) break;
-        if (step === 0) {
-          const point = (await resolve(anchor, true, end)).hitPoint!;
+    drag: (from: Locator, to: Locator) =>
+      action('drag', async () => {
+        const end = deadline();
+        const measure = async (locator: Locator) => oneVisible(await find(locator, end), locator);
+        for (;;) {
+          const [start, finish] = await Promise.all([resolve(from, true, end), resolve(to, true, end)]);
           remaining(end);
-          await page.mouse.move(point.x, point.y);
+          await page.mouse.move(start.hitPoint!.x, start.hitPoint!.y);
+          // The source can move while the destination loads, or on hover.
+          await nextFrame(end);
+          const [a, b] = await Promise.all([measure(from), measure(to)]);
+          if (!sameHit(start, a) || !sameHit(finish, b)) continue;
+          remaining(end);
+          history?.add('dispatchDrag', { from: start.hitPoint, to: finish.hitPoint });
+          await page.mouse.down();
+          try {
+            await page.mouse.move(finish.hitPoint!.x, finish.hitPoint!.y, { steps: 12 });
+          } finally {
+            await page.mouse.up();
+          }
+          return;
         }
-        remaining(end);
-        await page.mouse.wheel(0, deltaY);
-        // Let the wheel reach Flutter and the list paint. The next query
-        // measures the actual target even if another widget keeps animating.
-        await nextFrame(end);
-        await nextFrame(end);
-      }
-      throw Error('Scroll target not reached ' + JSON.stringify(target));
-    },
-    visible: (locator: Locator) => resolve(locator, false),
-    type: (locator: Locator, value: string) => edit(locator, value, false),
-    fill: (locator: Locator, value: string) => edit(locator, value, true),
+      }),
+    scrollUntilVisible: (anchor: Locator, target: Locator, deltaY: number, maxSteps = 8) =>
+      action('scrollUntilVisible', async () => {
+        if (!Number.isFinite(deltaY) || !deltaY || !Number.isSafeInteger(maxSteps) || maxSteps < 1)
+          throw Error('Expected a nonzero wheel delta and positive step limit');
+        const end = deadline();
+        if (connection.mode === 'fast') {
+          const { steps } = await call(
+            'jumpUntilVisible',
+            {
+              anchor,
+              target,
+              direction: deltaY < 0 ? -1 : 1,
+              maxSteps,
+              timeoutMs: remaining(end),
+            },
+            end,
+          );
+          if (steps > maxSteps) throw Error('Invalid scroll step count');
+          return steps;
+        }
+        for (let step = 0; step <= maxSteps; step++) {
+          const node = oneVisible(await find(target, end), target);
+          if (node?.hitPoint) return step;
+          if (step === maxSteps) break;
+          if (step === 0) {
+            const point = (await resolve(anchor, true, end)).hitPoint!;
+            remaining(end);
+            await page.mouse.move(point.x, point.y);
+          }
+          remaining(end);
+          await page.mouse.wheel(0, deltaY);
+          // Let the wheel reach Flutter and the list paint. The next query
+          // measures the actual target even if another widget keeps animating.
+          await nextFrame(end);
+          await nextFrame(end);
+        }
+        throw Error('Scroll target not reached ' + JSON.stringify(target));
+      }),
+    visible: (locator: Locator) => action('visible', () => resolve(locator, false)),
+    type: (locator: Locator, value: string) => action('type', () => edit(locator, value, false)),
+    fill: (locator: Locator, value: string) => action('fill', () => edit(locator, value, true)),
   };
 }
 

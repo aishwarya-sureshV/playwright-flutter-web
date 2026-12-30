@@ -209,3 +209,44 @@ error. Import schemas from `playwright-flutter-web/protocol` or load
 Use existing keys for copy-independent selection. A card from a separate
 Material library may expose only generic widget annotations. Scope it by key.
 This alpha targets one full-page Flutter view on restricted staging. MIT.
+
+## Failure evidence
+
+Use matching client and staging SDK builds with diagnostic support. Register
+the hook once in your Playwright suite. Capture is off by default.
+
+```ts
+import { test } from '@playwright/test';
+import { attach, attachDiagnostics } from 'playwright-flutter-web';
+
+test.afterEach(attachDiagnostics);
+
+test('edit passenger', async ({ page }) => {
+  const f = await attach(page, { diagnostics: 'on-failure' });
+  await page.goto(process.env.STAGING_URL!);
+  await f.ready();
+  await f.byRole('textbox', 'Passenger').fillAndVerify('Ada');
+});
+```
+
+Call `ready()` after each navigation to a new document. The page keeps up to
+256 entries in memory. Consecutive identical widget reads share one entry
+with a sample count (`samples`) and final timestamp (`lastMs`). When full,
+the buffer discards older frame, idle, rebuild and empty lookup events
+first to preserve recent actions. The hook attaches `flutter-diagnostics` JSON for
+failed, timed-out or interrupted attempts, including failed test assertions.
+For custom pages or reporters use `f.diagnostics()` to get a copy. Check
+`dropped` for truncated history. Times are milliseconds since capture began
+on the client, in receipt order.
+
+Compare `dispatchClick` with Flutter's `pointerObserved` down/up coordinates.
+Pointer delivery alone cannot prove that a callback ran or a record was saved.
+Check `controllerMatches` for verified edits. Compare `widget` and `order` for
+the same `query` across reads. The latter fingerprints the first 32 results'
+content and visibility. Changes between reads can go unseen. Use explicit
+assertions for business outcomes.
+
+Tags use a random per-page key. The attachment omits raw queries, field values,
+route names and exception text. Treat coordinates, activity and equality
+patterns as sensitive. Playwright's own traces, screenshots, assertion
+messages and application logs have separate privacy settings.

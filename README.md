@@ -84,6 +84,8 @@ disconnects, both modes stop. The separate `typeWithRecovery()` action can
 reopen the same editing session. Track its `recovered` result separately
 from successful unassisted typing. See the [client guide](packages/playwright-flutter-web/README.md).
 
+For a failed test, [attach a redacted Flutter timeline](packages/playwright-flutter-web/README.md#failure-evidence) to the Playwright report with the matching development builds.
+
 ## Try the demo from source
 
 Use Node 26, npm, Flutter 3.50.1, Python 3 and Bash. Run from the project root. The first build downloads SDK dependencies and browser binaries.

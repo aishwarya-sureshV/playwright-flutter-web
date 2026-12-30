@@ -25,7 +25,7 @@ const scopedLocator: Locator = [
 const session = 'session-a';
 const jump = { anchor: locator, target: scopedLocator, direction: 1, maxSteps: 12, timeoutMs: 500 };
 const requests = [
-  ['handshake', {}],
+  ['handshake', { diagnostics: true }],
   ['findElements', { locator }],
   ['waitForIdle', { timeoutMs: 500 }],
   ['scrollIntoView', { locator, timeoutMs: 500 }],
@@ -46,10 +46,14 @@ const requests = [
   ['setMode', { mode: 'normal' }],
   ['jumpUntilVisible', { ...jump, direction: -1, maxSteps: 1000 }],
   ['wheelStep', { locator }],
+  ['handshake', {}],
+  ['handshake', { diagnostics: false }],
 ].map(([method, params], i) => command.parse({ v: 1, id: String(i), method, params }));
 const invalid = [
   { ...requests[0], v: 2 },
   { ...requests[0], method: 'tap' },
+  { ...requests[0], params: { diagnostics: 'yes' } },
+  { ...requests[0], params: { diagnostics: true, extra: 1 } },
   { ...requests[1], params: { locator: [] } },
   { ...requests[1], params: { locator: [{ key: 'a', text: 'b' }] } },
   { ...requests[2], params: { timeoutMs: -1 } },
@@ -142,8 +146,10 @@ const lines = execFileSync('dart', ['run', 'test/peer.dart'], {
   .trim()
   .split('\n');
 console.log(lines.slice(0, 2).join('\n'));
-assert.equal(event.parse(JSON.parse(lines.shift()!)).event, 'appReady');
-const replies = requests.map((request) => decodeReply(request, lines.shift()!));
+const replies = requests.map((request) => {
+  if (request.method === 'handshake') assert.equal(event.parse(JSON.parse(lines.shift()!)).event, 'appReady');
+  return decodeReply(request, lines.shift()!);
+});
 assert.deepEqual(
   replies.map((r) => ('error' in r ? r.error.code : r.method)),
   [
@@ -165,6 +171,8 @@ assert.deepEqual(
     'setMode',
     'jumpUntilVisible',
     'wheelStep',
+    'handshake',
+    'handshake',
   ],
 );
 const handshake = success.parse(replies[0]);
@@ -246,6 +254,9 @@ success.parse({ v: 1, id: '5', method: 'captureScreenshot', result: { pngBase64:
 for (const [name, data] of [
   ['idleStateChanged', { idle: false }],
   ['treeInvalidated', {}],
+  ['pointerObserved', { phase: 'down', x: 10, y: 20 }],
+  ['focusChanged', { owner: 1 }],
+  ['frameActivity', { frames: 10, animationFrames: 9 }],
   ['routeChanged', { action: 'push', name: null, dialog: true }],
   ['errorRaised', { kind: 'dart', message: 'Example' }],
 ])

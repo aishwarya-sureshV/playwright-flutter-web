@@ -13,7 +13,8 @@ const cwd = mkdtempSync(join(tmpdir(), 'playwright-flutter-web-npm-'));
 const fixture = `
 import assert from 'node:assert/strict';
 import type { Page } from '@playwright/test';
-import { attach } from 'playwright-flutter-web';
+import { attach, attachDiagnostics } from 'playwright-flutter-web';
+assert.equal(typeof attachDiagnostics, 'function');
 import { command, type Command } from 'playwright-flutter-web/protocol';
 
 const attachToPage: (page: Page) => Promise<unknown> = attach;

@@ -20,7 +20,7 @@ unrecoverable IDs become null. Reject unknown fields and unsupported versions.
 
 | Command | Semantics |
 | --- | --- |
-| handshake | Empty params. Returns SDK version, platform, viewport, pixel ratio, supported commands and current state. |
+| handshake | Empty params or optional boolean `diagnostics` to enable or disable runtime observations. Returns SDK version, platform, viewport, pixel ratio, supported commands and current state. |
 | findElements | Match exact strings from outer scope to descendant. Return all matches in tree order or an empty array. |
 | findMany | Accept 1–64 paths in `locators`. Return one match array per path in request order, including empty arrays. Read-only and synchronous within the Flutter view. |
 | setMode | Pass `mode` as `normal` or `fast`. Return the active mode. A new document starts in normal mode. |
@@ -112,3 +112,10 @@ affected route. The dialog flag includes all popup routes.
 errorRaised reports framework, overflow or Dart errors. treeInvalidated signals
 a scheduled rebuild at most once per frame and carries no tree payload.
 Pure layout or paint changes may have no event. Re-query to verify a target.
+
+Diagnostic events are off in each new document until enabled by handshake.
+Repeated enable requests reuse the listeners. `pointerObserved` reports
+down/up/cancel in Flutter logical coordinates. `focusChanged` carries an
+opaque numeric owner (zero for none). `frameActivity` reports frames and
+frames with pending transient callbacks at idle or every 30 frames. These
+counts indicate activity and do not measure frame duration or jank.

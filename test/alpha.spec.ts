@@ -1,11 +1,14 @@
 import { test, expect } from '@playwright/test';
 import {
   attach,
+  attachDiagnostics,
   send,
   decodeReply,
   type Command,
   type FlutterClient,
 } from '../packages/playwright-flutter-web/channel.ts';
+
+test.afterEach(attachDiagnostics);
 
 test('QA startup, repeated attach and reload events', async ({ page }) => {
   const flutter = await attach(page, 15_000);
@@ -77,7 +80,7 @@ test('a lost edit stops Save in the real Flutter demo', async ({ page }) => {
       );
     }
   });
-  const f = await attach(page, 15_000);
+  const f = await attach(page, { timeoutMs: 15_000, diagnostics: 'on-failure' });
   await page.goto('./checks/');
   await f.ready();
   const save = async () => {
@@ -85,6 +88,12 @@ test('a lost edit stops Save in the real Flutter demo', async ({ page }) => {
     await f.byKey('commit').clickAndWaitFor('Saved 1');
   };
   await expect(save()).rejects.toThrow('controller did not confirm');
+  const trace = f.diagnostics()!;
+  expect(trace.events).toContainEqual(
+    expect.objectContaining({ event: 'widgets', controllerMatches: false }),
+  );
+  expect(trace.events.at(-1)).toMatchObject({ event: 'failed', action: 'fillAndVerify' });
+  expect(JSON.stringify(trace)).not.toContain('Morning sky');
   expect(await page.title()).toBe('Browser received edit');
   await f.byText('Saved 0').visible();
   expect(await f.byText('Note = Morning sky').all()).toHaveLength(0);
@@ -800,4 +809,153 @@ test('booking reflects the chosen month and retains it on reopen', async ({ page
   await f.byRole('dateDialog').hidden();
   await f.byText('July 15').visible();
   f.assertNoErrors();
+});
+
+test('diagnostics are opt-in, bounded and safe to attach after a failed assertion', async ({
+  page,
+}, info) => {
+  expect((await attach(page)).diagnostics()).toBeUndefined();
+  const f = await attach(page, { diagnostics: 'on-failure' });
+  await page.goto('./checks/');
+  await f.ready();
+  await f.ready();
+  await f.byHint('Other').typeWithRecovery('Ada');
+  await f.byText('Other = Ada').visible();
+  const trace = f.diagnostics()!;
+  for (const event of [
+    'focusChanged',
+    'frameActivity',
+    'editorRecovered',
+    'dispatchClick',
+    'treeInvalidated',
+  ])
+    expect(
+      trace.events.some((e) => e.event === event),
+      event,
+    ).toBe(true);
+  expect(trace.events.filter((e) => e.event === 'pointerObserved').map((e) => e.phase)).toEqual([
+    'down',
+    'up',
+  ]);
+  const editors = trace.events.filter((e) => e.event === 'widgets' && e.editor);
+  expect(new Set(editors.map((e) => e.widget)).size).toBeGreaterThan(1);
+  await page.evaluate(async () => {
+    const emit = Reflect.get(window, '__flutterPlaywrightBridgeEmit');
+    await emit(
+      JSON.stringify({
+        v: 1,
+        event: 'routeChanged',
+        data: { action: 'push', name: 'private-path', dialog: false },
+      }),
+    );
+    await emit(
+      JSON.stringify({
+        v: 1,
+        event: 'errorRaised',
+        data: { kind: 'dart', message: 'private-message', stack: 'private-stack' },
+      }),
+    );
+  });
+  const files: typeof info.attachments = [];
+  const capture: typeof info.attach = async (name, options) => {
+    files.push({ name, contentType: options!.contentType!, body: Buffer.from(options!.body!) });
+  };
+  await attachDiagnostics({ page }, { ...info, status: 'passed', attach: capture } as typeof info);
+  expect(files).toHaveLength(0);
+  await attachDiagnostics({ page }, { ...info, status: 'failed', attach: capture } as typeof info);
+  expect(files[0].name).toBe('flutter-diagnostics');
+  const body = files[0].body!.toString();
+  expect(body).not.toMatch(/private-|Ada|Other/);
+  expect(JSON.parse(body).events.at(-1)).toMatchObject({ event: 'errorRaised', kind: 'dart' });
+  const repeated = Array.from({ length: 64 }, () => [{ text: 'secret-lookup' }]);
+  await f.findMany(repeated);
+  expect(f.diagnostics()!.events.findLast((e) => e.event === 'widgets')).toMatchObject({ samples: 64 });
+  for (let i = 0; i < 5; i++) await f.findMany(repeated.map((_, j) => [{ text: 'secret-lookup' + j }]));
+  expect(f.diagnostics()!.events.some((e) => e.event === 'dispatchClick')).toBe(true);
+  expect(f.diagnostics()!.events).toHaveLength(256);
+  expect(f.diagnostics()!.dropped).toBeGreaterThan(0);
+  expect(JSON.stringify(f.diagnostics())).not.toContain('secret-lookup');
+});
+
+test('an observed state reversal is visible without exposing the selection', async ({ page }) => {
+  const f = await attach(page, { diagnostics: 'on-failure' });
+  await page.goto('./checks/');
+  await f.ready();
+  const orders = [];
+  for (const color of ['Red', 'Blue', 'Red']) {
+    await f
+      .byKey('row-' + color)
+      .byText('Choose')
+      .clickAndWaitFor('Picked ' + color);
+    await f.byText('Picked Red').all();
+    orders.push(f.diagnostics()!.events.findLast((e) => e.event === 'widgets')!);
+  }
+  expect(new Set(orders.map((e) => e.query)).size).toBe(1);
+  expect(orders.map((e) => e.count)).toEqual([1, 0, 1]);
+  expect(orders[0].order).toBe(orders[2].order);
+  expect(orders[0].order).not.toBe(orders[1].order);
+  expect(JSON.stringify(f.diagnostics())).not.toMatch(/Red|Blue|Picked/);
+});
+
+test('diagnostics survive reload and respect the listener switch', async ({ page }) => {
+  // @ts-expect-error runtime validation for JS callers
+  await expect(attach(page, { diagnostics: true })).rejects.toThrow('Expected on-failure');
+  const f = await attach(page, { diagnostics: 'on-failure' });
+  await page.goto('./checks/');
+  await f.ready();
+  expect(
+    await send(page, { v: 1, id: 'off', method: 'handshake', params: { diagnostics: false } }),
+  ).toHaveProperty('result');
+  await f.byKey('row-Red').byText('Choose').clickAndWaitFor('Picked Red');
+  expect(f.diagnostics()!.events.some((e) => e.event === 'pointerObserved')).toBe(false);
+  await page.reload();
+  await f.ready();
+  await f.drag([{ text: 'Drag ticket' }], [{ text: 'Drop here' }]);
+  await f.visible([{ text: 'Ticket moved' }]);
+  const events = f.diagnostics()!.events;
+  expect(events.filter((e) => e.event === 'document')).toHaveLength(2);
+  expect(events.filter((e) => e.event === 'pointerObserved').map((e) => e.phase)).toEqual(['down', 'up']);
+  expect(events.some((e) => e.event === 'dispatchDrag')).toBe(true);
+  expect(
+    events
+      .filter((e) => e.event === 'end')
+      .slice(-2)
+      .map((e) => e.action),
+  ).toEqual(['drag', 'visible']);
+});
+
+test('diagnostics normalize raw selectors and record direct action outcomes', async ({ page }) => {
+  const f = await attach(page, { diagnostics: 'on-failure' });
+  await page.goto('./checks/');
+  await f.ready();
+  await f.findMany([[{ label: 'Create', role: 'button' }], [{ role: 'button', label: 'Create' }]]);
+  expect(f.diagnostics()!.events.findLast((e) => e.event === 'widgets')).toMatchObject({
+    by: 'role',
+    samples: 2,
+  });
+  const note = [{ key: 'note' }];
+  await f.scrollIntoView(note);
+  await f.fill(note, 'A');
+  await f.type(note, 'B');
+  await expect(f.scrollUntilVisible(note, note, 0)).rejects.toThrow('wheel delta');
+  const events = f.diagnostics()!.events;
+  expect(events.filter((e) => e.event === 'end').map((e) => e.action)).toEqual([
+    'scrollIntoView',
+    'fill',
+    'type',
+  ]);
+  expect(events.at(-1)).toMatchObject({ event: 'failed', action: 'scrollUntilVisible' });
+});
+
+test('diagnostics teardown tolerates an in-flight binding failure', async ({}, info) => {
+  const broken = {
+    exposeBinding: async () => {
+      throw Error('page closed');
+    },
+  } as unknown as import('@playwright/test').Page;
+  const setup = attach(broken, { diagnostics: 'on-failure' });
+  await Promise.all([
+    expect(setup).rejects.toThrow('page closed'),
+    attachDiagnostics({ page: broken }, info),
+  ]);
 });

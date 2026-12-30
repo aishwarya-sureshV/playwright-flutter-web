@@ -12,7 +12,8 @@ import 'src/stub.dart' if (dart.library.js_interop) 'src/web.dart' as channel;
 
 export 'src/hitbox.dart';
 
-const _enabled = kIsWeb && bool.fromEnvironment('FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED');
+const _enabled =
+    kIsWeb && bool.fromEnvironment('FLUTTER_PLAYWRIGHT_BRIDGE_ENABLED');
 const _version = '0.1.0-alpha.6';
 bool _installed = false;
 
@@ -67,6 +68,47 @@ void installFlutterPlaywrightBridge() {
     }
   }
 
+  var observing = false;
+  var painted = 0, animated = 0;
+  final owners = Expando<int>();
+  var lastOwner = 0;
+  void focusChanged() {
+    final focus = binding.focusManager.primaryFocus;
+    _push('focusChanged', {
+      'owner': focus == null ? 0 : (owners[focus] ??= ++lastOwner),
+    });
+  }
+
+  void observePointer(PointerEvent e) {
+    final phase = switch (e) {
+      PointerDownEvent() => 'down',
+      PointerUpEvent() => 'up',
+      PointerCancelEvent() => 'cancel',
+      _ => null,
+    };
+    if (phase != null) {
+      _push('pointerObserved', {
+        'phase': phase,
+        'x': e.position.dx,
+        'y': e.position.dy,
+      });
+    }
+  }
+
+  void observe(bool enabled) {
+    if (observing == enabled) return;
+    observing = enabled;
+    painted = animated = 0;
+    if (enabled) {
+      binding.pointerRouter.addGlobalRoute(observePointer);
+      binding.focusManager.addListener(focusChanged);
+      focusChanged();
+    } else {
+      binding.pointerRouter.removeGlobalRoute(observePointer);
+      binding.focusManager.removeListener(focusChanged);
+    }
+  }
+
   bool getIdle() =>
       ready &&
       !binding.hasScheduledFrame &&
@@ -87,6 +129,17 @@ void installFlutterPlaywrightBridge() {
       idle = false;
       _push('idleStateChanged', {'idle': false});
     }
+    if (observing) {
+      painted++;
+      if (binding.transientCallbackCount > 0) animated++;
+      if (painted >= 30) {
+        _push('frameActivity', {
+          'frames': painted,
+          'animationFrames': animated,
+        });
+        painted = animated = 0;
+      }
+    }
     final invalidate = dirty;
     dirty = false;
     scheduleMicrotask(() {
@@ -97,6 +150,13 @@ void installFlutterPlaywrightBridge() {
       }
       if (invalidate) _push('treeInvalidated', {});
       if (getIdle()) {
+        if (observing && painted > 0) {
+          _push('frameActivity', {
+            'frames': painted,
+            'animationFrames': animated,
+          });
+          painted = animated = 0;
+        }
         idle = true;
         _push('idleStateChanged', {'idle': true});
       }
@@ -129,6 +189,7 @@ void installFlutterPlaywrightBridge() {
         query(params['locator'], matches);
     switch (method) {
       case 'handshake':
+        if (params['diagnostics'] case final bool enabled) observe(enabled);
         return {
           'sdkVersion': _version,
           'platform': 'web',

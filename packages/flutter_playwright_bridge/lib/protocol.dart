@@ -64,6 +64,9 @@ bool _validParams(String method, Json params) {
   final locator = params['locator'];
   final timeout = params['timeoutMs'];
   switch (method) {
+    case 'handshake':
+      return params.isEmpty ||
+          params.length == 1 && params['diagnostics'] is bool;
     case 'findMany':
       final paths = params['locators'];
       return params.length == 1 &&
