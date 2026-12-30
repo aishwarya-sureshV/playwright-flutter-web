@@ -1,14 +1,15 @@
 # Flutter Web Bridge for Playwright
 
-**Verify that Flutter received the text before you click Save.** Flutter Web Bridge
-connects Playwright to a compiled Flutter Web staging build. Locate a widget by
-its role and surrounding content, check the live hit target and send real
-browser input. For a supported field, Flutter compares the active editor
-with its own text controller. A mismatch stops the test before the next step.
+**Write Playwright tests against Flutter’s live widget tree.**
 
-This works with the accessibility DOM off and without a Dart VM service.
-Keep your Playwright runner, assertions and traces. Add the bridge to a QA
-entrypoint and use it only for the interactions that need Flutter state.
+Find the right Edit button in a table, scroll to a row that hasn’t been built
+yet, or pick a date across months. Flutter Web Bridge locates widgets in a
+compiled staging build and checks where a tap will land. Playwright sends the
+clicks and keystrokes through the browser.
+
+Add the Dart bridge to your QA build and keep your existing Playwright
+runner, assertions and traces. Tests can run with the accessibility DOM
+off and without a Dart VM service.
 
 **0.1.0-alpha.6 · Web only · MIT.** Use an access-controlled staging site and
 synthetic data. Scripts running in an enabled page can query its widget tree.
